@@ -12,7 +12,7 @@ public class ForestItems : MonoBehaviour
 {
     public enum ForestItem
     {
-        Apple, Redcurrant, MagicalRing, Bow, Arrow, Sword, Armour, MagicCrystal, MagicalBook,
+        Apple, Carrot, Redcurrant, MagicalRing, Bow, Arrow, Sword, Armour, MagicCrystal, MagicalBook,
         FlyAgaric, DeathCap, RedFlyAgaric, PantherCap, FalseHoneyFungus, DevilsBolete,
         PlushWebcap, FalseChanterelle, TubularMushroom, BrownRedLepiota, TigerTricholoma,
         Blusher, BitterBolete, Chanterelle, HoneyFungus, PorciniSmall, PorciniMedium,
@@ -121,6 +121,7 @@ public class ForestItems : MonoBehaviour
     {
         definitions.Clear();
         Add(ForestItem.Apple, "Apple", 60, 0, false, "70% on apple tree; 30% on ground near tree");
+        Add(ForestItem.Carrot, "Carrot", 60, 0, false, "Spawn location not specified", "Eat for 60 HP or feed a rabbit");
         Add(ForestItem.Redcurrant, "Redcurrant", 40, 0, false, "65% bush; 35% ground");
         Add(ForestItem.MagicalRing, "Magical Ring", 0, 0, false, "Forest loot", "+70 maximum/current HP; three fire shots");
         Add(ForestItem.Bow, "Bow", 0, 0, false, "Forest loot", "Requires arrow: 10 damage");
@@ -407,5 +408,21 @@ public class ForestItems : MonoBehaviour
         moveSpeedMultiplier = Mathf.Min(moveSpeedMultiplier, multiplier);
         yield return new WaitForSeconds(seconds);
         moveSpeedMultiplier = 1f;
+    }
+    
+    public bool FeedRabbit()
+    {
+        for (int i = 0; i < occupiedSlots.Length; i++)
+        {
+            if (occupiedSlots[i] &&
+                itemsInSlots[i] == ForestItem.Carrot)
+            {
+                occupiedSlots[i] = false;
+                Debug.Log("Rabbit has been fed a carrot!");
+                return true;
+            }
+        }
+
+        return false;
     }
 }
