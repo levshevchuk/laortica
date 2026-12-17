@@ -2,133 +2,131 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.AI;
 
-// LAORTICA / WORLD 1 FOREST
-// Each animal has ONLY sight: sight cone, distance and unobstructed ray.
-// No smell, no invisible target chasing, no automatic roaming to locate enemies.
-// The owl has the longest range ONLY at night (set isNight from your future day/night system).
+// LAORTICA / WORLD 1 - FOREST. One script for all 11 mob types.
+// Configure via Inspector. Day/night SYSTEM is NOT here: an external script sets isNight.
+// Uses ForestItems (original enum ForestItem, occupiedSlots, itemsInSlots, FeedRabbit)
+// and PlayerStats (TakeDamage) from the existing project.
 public class ForestMobs : MonoBehaviour
 {
     public enum MobType { Slime, Wolf, Bee, Deer, Squirrel, Cat, Dog, Mouse, Owl, Rabbit, SlimeBoss }
-    public enum DogCommand { Follow, Sit, Attack, Fetch }
-    [Serializable]
-    public struct MobData
+    public enum DogMode { Follow, Sit, Attack, Fetch }
+    public struct Stats
     {
-        public int hp, damage; public bool aggressive;
-        public MobData(int hp, int damage, bool aggressive)
-        { this.hp = hp; this.damage = damage; this.aggressive = aggressive; }
+        public int hp, damage; public bool hostile;
+        public Stats(int h, int d, bool a) { hp = h; damage = d; hostile = a; }
+    }
+    public static Stats GetStats(MobType m)
+    {
+        switch (m)
+        {
+            case MobType.Slime: return new Stats(50, 30, true);
+            case MobType.Wolf: return new Stats(150, 35, true);
+            case MobType.Bee: return new Stats(25, 10, true);
+            case MobType.Deer: return new Stats(200, 20, false);
+            case MobType.Squirrel: return new Stats(75, 15, false);
+            case MobType.Cat: return new Stats(150, 20, false);
+            case MobType.Dog: return new Stats(170, 50, false);
+            case MobType.Mouse: return new Stats(100, 20, true); // Defends only against cat.
+            case MobType.Owl: return new Stats(125, 25, false);
+            case MobType.Rabbit: return new Stats(50, 10, false);
+            case MobType.SlimeBoss: return new Stats(300, 55, true);
+            default: return new Stats(50, 10, false);
+        }
     }
 
     [Header("Identity")]
     public MobType type;
     public int maxHP, currentHP, damage;
-    public bool aggressive, isDead, isFed;
-    [Header("Vision (no smell or tracking)")]
-    public float sightDistance = 8f;
-    [Range(1f, 360f)] public float viewAngle = 110f;
-    public float owlNightSightDistance = 25f;
-    public bool isNight; // Set by World 1 day/night controller on ALL mobs.
-    public LayerMask visionBlockers = ~0;
+    public bool hostile, isDead, isFed;
+    [Header("Eyesight only. Night state supplied by another script")]
+    public bool isNight;
+    public float sightRange = 8f;
+    public float owlNightRange = 30f;
+    [Range(1, 360)] public float fieldOfView = 110f;
     public float eyeHeight = 0.8f;
-    [Header("Moving and battles")]
-    public float movementSpeed = 2.5f, attackRange = 1.7f, attackCooldown = 1.5f;
-    public Transform playerTarget;
+    public LayerMask sightAndObstacleLayers = ~0;
+    [Header("Movement")]
+    public float speed = 2.5f, attackRange = 1.7f, attackCooldown = 1.5f;
+    public float bodyRadius = 0.35f;
+    public float followDistance = 2.5f;
+    public Transform player;
     public PlayerStats playerStats;
-    public ForestItems inventory;
-    [Header("Animal companions")]
-    public bool catFoodConfigured, dogFoodConfigured;
+    public ForestItems playerInventory;
+    [Header("Feeding (set food types in Inspector)")]
+    public bool catFoodSet, dogFoodSet;
     public ForestItems.ForestItem catFood, dogFood;
-    public GameObject redCollar;
-    public DogCommand dogCommand = DogCommand.Follow;
-    public float petFollowDistance = 2.7f;
-    [Tooltip("World object thrown for Fetch; connect through item/drop mechanics.")]
-    public Transform fetchingObject;
-    [Tooltip("Optional object shown when dog carries a fetched item. If absent, a simple sphere is used.")]
+    public GameObject redCatCollar;
+    [Header("Dog commands")]
+    public DogMode dogMode = DogMode.Follow;
+    public Camera playerCamera;
+    public float clickDistance = 4f;
     public GameObject fetchVisualPrefab;
     public Transform dogMouth;
-    public float fetchThrowDistance = 5f;
-    public bool allowDogFetch = true;
-    [Header("Dog command menu")]
-    public Camera interactionCamera;
-    public float dogInteractionDistance = 4f;
-    // Slot 10 bridge: not a full 10th inventory slot until ForestItems is upgraded.
-    public bool slot10Occupied;
-    public ForestItems.ForestItem slot10Item;
-    [Tooltip("Only for future tenth slot; slots 1-9 are read from ForestItems.")]
-    public string slot10ItemName;
-    [Header("Optional Unity event hooks")]
-    public UnityEvent onCatFed, onDogFed, onRabbitFed, onNightVisionGranted, onBossDefeated;
-    public UnityEvent onDogFetch, onDogSit, onDogAttack;
-    public GameObject openedCaveEntrance, closedCaveEntrance;
-    [Header("Owl")]
-    public Light playerNightVisionLight;
+    public float fetchDropDistance = 5f;
+    [Tooltip("10th slot bridge for apportioning. ForestItems itself only supports 1-9.")]
+    public bool tenthOccupied;
+    public ForestItems.ForestItem tenthItem;
+    [Header("Owl and boss")]
+    public Light nightVisionPlayerLight;
     public float nightVisionDuration = 60f;
+    public GameObject closedCaveEntrance, openCaveEntrance;
+    [Header("Events for animation/audio")]
+    public UnityEvent onCatFed, onDogFed, onRabbitFed, onOwlVision, onBossDefeated;
+    public UnityEvent onSit, onAttackCommand, onFetchFinished;
 
-    private static readonly HashSet<ForestMobs> living = new HashSet<ForestMobs>();
-    private float nextAttack, nextVisionScan, nightVisionEnd;
-    private ForestMobs selectedMobEnemy;
-    private bool mouseDefendsAgainstCat, nightVisionGranted, showDogMenu, fetchingReturn;
-    private bool hasAttackOrder;
-    private int fetchSlot = -1;
+    private static readonly HashSet<ForestMobs> activeMobs = new HashSet<ForestMobs>();
+    private float nextAttack, nextScan, owlVisionUntil;
+    private Transform movingTarget;
+    private ForestMobs mobTarget, retaliateCat, dogAttackTarget;
+    private bool owlVisionOn, dogPanelOpen, selectedTenth, fetchReturning;
+    private GameObject fetchedWorldObject;
     private ForestItems.ForestItem fetchedItem;
-    private GameObject spawnedFetchVisual;
-    private Rigidbody fetchBody;
-    private ForestMobs orderedEnemy;
-    private string dogMessage = "";
+    private int fetchedSlot = -1;
+    private string panelMessage = "";
+    private CharacterController characterController;
+    private NavMeshAgent navAgent;
+    private static readonly Dictionary<GameObject, ForestItems.ForestItem> droppedFetchItems =
+        new Dictionary<GameObject, ForestItems.ForestItem>();
+    public float pickupDistance = 3f;
+    public KeyCode pickupKey = KeyCode.E;
+    private float nextPathUpdate;
 
-    public static MobData Defaults(MobType id)
-    {
-        switch (id)
-        {
-            case MobType.Slime: return new MobData(50, 30, true);
-            case MobType.Wolf: return new MobData(150, 35, true);
-            case MobType.Bee: return new MobData(25, 10, true);
-            case MobType.Deer: return new MobData(200, 20, false);
-            case MobType.Squirrel: return new MobData(75, 15, false);
-            case MobType.Cat: return new MobData(150, 20, false);
-            case MobType.Dog: return new MobData(170, 50, false);
-            case MobType.Mouse: return new MobData(100, 20, true); // Only self-defense against cats.
-            case MobType.Owl: return new MobData(125, 25, false);
-            case MobType.Rabbit: return new MobData(50, 10, false);
-            case MobType.SlimeBoss: return new MobData(300, 55, true);
-            default: return new MobData(50, 10, false);
-        }
-    }
     void Awake()
     {
-        MobData d = Defaults(type);
-        maxHP = d.hp; currentHP = d.hp; damage = d.damage; aggressive = d.aggressive;
-        if (playerStats == null && playerTarget != null) playerStats = playerTarget.GetComponent<PlayerStats>();
+        Stats data = GetStats(type);
+        maxHP = data.hp; currentHP = data.hp; damage = data.damage; hostile = data.hostile;
+        characterController = GetComponent<CharacterController>();
+        navAgent = GetComponent<NavMeshAgent>();
+        if (playerStats == null && player != null) playerStats = player.GetComponent<PlayerStats>();
         if (playerStats == null) playerStats = FindObjectOfType<PlayerStats>();
-        if (playerTarget == null && playerStats != null) playerTarget = playerStats.transform;
-        if (inventory == null && playerStats != null) inventory = playerStats.GetComponent<ForestItems>();
-        if (interactionCamera == null) interactionCamera = Camera.main;
-        if (redCollar != null) redCollar.SetActive(false);
-        if (type == MobType.Owl) sightDistance = 10f;
+        if (player == null && playerStats != null) player = playerStats.transform;
+        if (playerInventory == null && playerStats != null) playerInventory = playerStats.GetComponent<ForestItems>();
+        if (playerCamera == null) playerCamera = Camera.main;
+        if (redCatCollar != null) redCatCollar.SetActive(isFed && type == MobType.Cat);
     }
-    void OnEnable() { living.Add(this); }
-    void OnDisable() { living.Remove(this); }
+    void OnEnable() { activeMobs.Add(this); }
+    void OnDisable() { activeMobs.Remove(this); }
     void OnDestroy()
     {
-        living.Remove(this);
-        if (nightVisionGranted && playerNightVisionLight != null) playerNightVisionLight.enabled = false;
+        activeMobs.Remove(this);
+        if (owlVisionOn && nightVisionPlayerLight != null) nightVisionPlayerLight.enabled = false;
     }
-    float CurrentSightRange() { return type == MobType.Owl && isNight ? owlNightSightDistance : sightDistance; }
+    public float ActualSightRange() { return type == MobType.Owl && isNight ? owlNightRange : sightRange; }
 
-    // A ray can hit the target collider or a child; scenery blocks sight.
-    public bool CanSee(Transform target)
+    public bool Sees(Transform target)
     {
         if (target == null || target == transform) return false;
         Vector3 origin = transform.position + Vector3.up * eyeHeight;
-        Vector3 destination = target.position + Vector3.up * .6f;
-        Vector3 delta = destination - origin;
-        float distance = delta.magnitude;
-        if (distance < .001f || distance > CurrentSightRange()) return false;
-        if (Vector3.Angle(transform.forward, delta) > viewAngle * .5f) return false;
-        // RaycastAll lets us ignore our own collider, while still respecting occlusion.
-        RaycastHit[] hits = Physics.RaycastAll(origin, delta.normalized, distance,
-            visionBlockers, QueryTriggerInteraction.Ignore);
-        float nearest = float.MaxValue;
+        Vector3 difference = target.position + Vector3.up * .6f - origin;
+        float distance = difference.magnitude;
+        if (distance <= 0.01f || distance > ActualSightRange()) return false;
+        if (Vector3.Angle(transform.forward, difference) > fieldOfView / 2f) return false;
+        // RaycastAll is not distance sorted. Skip our colliders, then take nearest hit.
+        RaycastHit[] hits = Physics.RaycastAll(origin, difference.normalized, distance,
+            sightAndObstacleLayers, QueryTriggerInteraction.Ignore);
+        float nearest = distance + .01f;
         Transform first = null;
         foreach (RaycastHit hit in hits)
         {
@@ -141,81 +139,47 @@ public class ForestMobs : MonoBehaviour
     void Update()
     {
         if (isDead) return;
-        if (nightVisionGranted && Time.time >= nightVisionEnd)
+        if (owlVisionOn && Time.time >= owlVisionUntil)
         {
-            nightVisionGranted = false;
-            if (playerNightVisionLight != null) playerNightVisionLight.enabled = false;
+            owlVisionOn = false;
+            if (nightVisionPlayerLight != null) nightVisionPlayerLight.enabled = false;
         }
-        if (type == MobType.Dog && isFed) HandleDog();
-        else if (type == MobType.Cat && isFed) FollowPlayer();
-
-        // Dog left-click opens the panel, but only after feeding.
-        if (type == MobType.Dog && isFed && Input.GetMouseButtonDown(0) && interactionCamera != null)
-        {
-            Ray ray = interactionCamera.ScreenPointToRay(Input.mousePosition);
-            RaycastHit hit;
-            if (Physics.Raycast(ray, out hit, dogInteractionDistance, ~0, QueryTriggerInteraction.Ignore) &&
-                (hit.transform == transform || hit.transform.IsChildOf(transform)))
-                showDogMenu = !showDogMenu;
-        }
-        if (type == MobType.Dog && isFed && Input.GetKeyDown(KeyCode.Alpha0)) selectedSlot10 = true;
-        if (type == MobType.Dog && isFed &&
-            (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Alpha2) ||
-             Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Alpha4) ||
-             Input.GetKeyDown(KeyCode.Alpha5) || Input.GetKeyDown(KeyCode.Alpha6) ||
-             Input.GetKeyDown(KeyCode.Alpha7) || Input.GetKeyDown(KeyCode.Alpha8) ||
-             Input.GetKeyDown(KeyCode.Alpha9))) selectedSlot10 = false;
-        if (Time.time < nextVisionScan) return;
-        nextVisionScan = Time.time + .25f;
-        UpdateVisibleTarget();
-    }
-
-    private void UpdateVisibleTarget()
-    {
-        selectedMobEnemy = null;
-        MobType prey;
-        if (NaturalPrey(type, out prey))
-        {
-            float best = float.MaxValue;
-            foreach (ForestMobs other in living)
-            {
-                if (other == null || other.isDead || other == this || other.type != prey || !CanSee(other.transform)) continue;
-                float sqr = (other.transform.position - transform.position).sqrMagnitude;
-                if (sqr < best) { best = sqr; selectedMobEnemy = other; }
-            }
-        }
-        if (type == MobType.Mouse && mouseDefendsAgainstCat && orderedEnemy != null &&
-            !orderedEnemy.isDead && CanSee(orderedEnemy.transform)) selectedMobEnemy = orderedEnemy;
-
         if (type == MobType.Dog && isFed)
         {
-            // An owner can order an attack on a visible hostile mob.
-            float closest = float.MaxValue;
-            foreach (ForestMobs other in living)
-            {
-                if (other == null || other == this || other.isDead || other.isFed ||
-                    !other.aggressive || other.type == MobType.Mouse || !CanSee(other.transform)) continue;
-                float sqr = (other.transform.position - transform.position).sqrMagnitude;
-                if (sqr < closest) { closest = sqr; selectedMobEnemy = other; }
-            }
-            if (dogCommand == DogCommand.Attack && hasAttackOrder && orderedEnemy != null &&
-                !orderedEnemy.isDead && CanSee(orderedEnemy.transform)) AttackVisibleMob(orderedEnemy);
-            return;
+            DogInput();
+            if (Input.GetKeyDown(pickupKey)) TryPickupDroppedItem();
         }
-        if (selectedMobEnemy != null)
+        if (Time.time >= nextScan)
         {
-            AttackVisibleMob(selectedMobEnemy);
-            return;
+            nextScan = Time.time + .25f; // Scan at 4Hz, move EVERY frame.
+            ScanVisibleTargets();
         }
-        if (type == MobType.Mouse || !aggressive) return;
-        // Hostiles approach the player ONLY when visible, never from scent or last known location.
-        if (playerTarget != null && CanSee(playerTarget))
-            ApproachOrAttack(playerTarget, null);
+        ActEveryFrame();
     }
-
-    private static bool NaturalPrey(MobType predator, out MobType prey)
+    void ScanVisibleTargets()
     {
-        switch (predator)
+        movingTarget = null; mobTarget = null;
+        if (type == MobType.Dog && isFed) return;
+        if (type == MobType.Cat && isFed) return; // Companions prioritize owner.
+        MobType prey;
+        if (NaturalEnemy(type, out prey))
+        {
+            float nearest = float.MaxValue;
+            foreach (ForestMobs mob in activeMobs)
+            {
+                if (mob == null || mob == this || mob.isDead || mob.type != prey || !Sees(mob.transform)) continue;
+                float sq = (mob.transform.position - transform.position).sqrMagnitude;
+                if (sq < nearest) { nearest = sq; mobTarget = mob; }
+            }
+        }
+        if (type == MobType.Mouse && retaliateCat != null && !retaliateCat.isDead && Sees(retaliateCat.transform))
+            mobTarget = retaliateCat;
+        if (mobTarget != null) { movingTarget = mobTarget.transform; return; }
+        if (type != MobType.Mouse && hostile && player != null && Sees(player)) movingTarget = player;
+    }
+    static bool NaturalEnemy(MobType hunter, out MobType prey)
+    {
+        switch (hunter)
         {
             case MobType.Deer: prey = MobType.Wolf; return true;
             case MobType.Squirrel: prey = MobType.Cat; return true;
@@ -223,240 +187,315 @@ public class ForestMobs : MonoBehaviour
             default: prey = MobType.Slime; return false;
         }
     }
-    private void AttackVisibleMob(ForestMobs target)
-    { if (target != null && !target.isDead && CanSee(target.transform)) ApproachOrAttack(target.transform, target); }
-    private void ApproachOrAttack(Transform goal, ForestMobs mob)
+    void ActEveryFrame()
     {
-        if (goal == null || !CanSee(goal)) return;
-        float distance = Vector3.Distance(transform.position, goal.position);
-        if (distance > attackRange) { StepTowards(goal.position); return; }
+        if (type == MobType.Dog && isFed) { DogAction(); return; }
+        if (type == MobType.Cat && isFed) { FollowOwner(); return; }
+        if (movingTarget == null || !Sees(movingTarget)) return;
+        ChaseOrHit(movingTarget, mobTarget);
+    }
+    void ChaseOrHit(Transform target, ForestMobs targetMob)
+    {
+        if (target == null || !Sees(target)) return;
+        if (Vector3.Distance(transform.position, target.position) > attackRange)
+        { MoveTo(target.position); return; }
         if (Time.time < nextAttack) return;
         nextAttack = Time.time + Mathf.Max(.2f, attackCooldown);
-        if (mob != null) mob.TakeDamage(damage, this);
+        if (targetMob != null) targetMob.TakeDamage(damage, this);
         else if (playerStats != null)
         {
             ForestItems items = playerStats.GetComponent<ForestItems>();
             playerStats.TakeDamage(items != null ? items.ModifyIncomingDamage(damage) : damage);
         }
     }
-    private void StepTowards(Vector3 goal)
+    // On a baked NavMesh, the optional NavMeshAgent avoids trees and buildings.
+    // Otherwise use short range steering to get around simple obstacles.
+    void MoveTo(Vector3 destination)
     {
-        Vector3 delta = goal - transform.position; delta.y = 0f;
-        if (delta.sqrMagnitude < .05f) return;
-        transform.rotation = Quaternion.RotateTowards(transform.rotation,
-            Quaternion.LookRotation(delta.normalized), 240f * Time.deltaTime);
-        transform.position += delta.normalized * Mathf.Min(movementSpeed * Time.deltaTime, delta.magnitude);
-    }
-    private void FollowPlayer()
-    {
-        if (playerTarget != null && Vector3.Distance(transform.position, playerTarget.position) > petFollowDistance)
-            StepTowards(playerTarget.position);
-    }
-    private void HandleDog()
-    {
-        if (dogCommand == DogCommand.Sit) return;
-        if (dogCommand == DogCommand.Attack && hasAttackOrder) return;
-        if (dogCommand == DogCommand.Fetch && fetchingObject == null)
+        Vector3 direction = destination - transform.position; direction.y = 0f;
+        if (direction.sqrMagnitude < .01f) return;
+        if (navAgent != null && navAgent.enabled && navAgent.isOnNavMesh)
         {
-            ReturnFetchedItem();
-            dogCommand = DogCommand.Follow;
-        }
-        if (dogCommand == DogCommand.Fetch && fetchingObject != null)
-        {
-            if (!fetchingReturn)
+            navAgent.speed = Mathf.Max(0f, speed);
+            if (Time.time >= nextPathUpdate)
             {
-                StepTowards(fetchingObject.position);
-                if (Vector3.Distance(transform.position, fetchingObject.position) <= 1.2f)
-                {
-                    fetchingReturn = true;
-                    if (fetchBody != null) { fetchBody.isKinematic = true; fetchBody.velocity = Vector3.zero; }
-                    if (fetchingObject != null)
-                    {
-                        fetchingObject.SetParent(dogMouth != null ? dogMouth : transform);
-                        fetchingObject.localPosition = Vector3.up * 0.5f + Vector3.forward * 0.35f;
-                    }
-                }
-            }
-            else if (playerTarget != null)
-            {
-                StepTowards(playerTarget.position);
-                if (Vector3.Distance(transform.position, playerTarget.position) <= petFollowDistance)
-                {
-                    ReturnFetchedItem();
-                    dogCommand = DogCommand.Follow;
-                    fetchingReturn = false;
-                    onDogFetch?.Invoke();
-                }
+                navAgent.SetDestination(destination);
+                nextPathUpdate = Time.time + .2f;
             }
             return;
         }
-        if (dogCommand == DogCommand.Follow) FollowPlayer();
+        direction.Normalize();
+        Vector3 moveDirection = direction;
+        float check = Mathf.Max(.5f, speed * Time.deltaTime + .5f);
+        if (Blocked(moveDirection, check))
+        {
+            Vector3 left = Quaternion.Euler(0f, -55f, 0f) * direction;
+            Vector3 right = Quaternion.Euler(0f, 55f, 0f) * direction;
+            if (!Blocked(left, check)) moveDirection = left;
+            else if (!Blocked(right, check)) moveDirection = right;
+            else return;
+        }
+        transform.rotation = Quaternion.RotateTowards(transform.rotation,
+            Quaternion.LookRotation(moveDirection), 360f * Time.deltaTime);
+        Vector3 delta = moveDirection * Mathf.Min(speed * Time.deltaTime,
+            Vector3.Distance(transform.position, destination));
+        if (characterController != null && characterController.enabled)
+            characterController.Move(delta);
+        else transform.position += delta;
     }
-    public void TakeDamage(int amount, ForestMobs attacker = null)
+    bool Blocked(Vector3 direction, float distance)
+    {
+        Vector3 origin = transform.position + Vector3.up * eyeHeight;
+        RaycastHit[] hits = Physics.SphereCastAll(origin, Mathf.Max(.05f, bodyRadius),
+            direction, distance, sightAndObstacleLayers, QueryTriggerInteraction.Ignore);
+        foreach (RaycastHit hit in hits)
+        {
+            if (hit.transform == transform || hit.transform.IsChildOf(transform)) continue;
+            if (hit.distance < distance) return true;
+        }
+        return false;
+    }
+    void FollowOwner()
+    {
+        if (player != null && Vector3.Distance(transform.position, player.position) > followDistance)
+            MoveTo(player.position);
+    }
+    public void TakeDamage(int amount, ForestMobs source = null)
     {
         if (isDead || amount <= 0) return;
         currentHP = Mathf.Max(0, currentHP - amount);
-        if (type == MobType.Mouse && attacker != null && attacker.type == MobType.Cat)
-        { mouseDefendsAgainstCat = true; orderedEnemy = attacker; }
-        if (currentHP <= 0) Die();
+        if (type == MobType.Mouse && source != null && source.type == MobType.Cat) retaliateCat = source;
+        if (currentHP == 0) Die();
     }
-    private void Die()
+    void Die()
     {
         isDead = true;
+        if (type == MobType.Dog && fetchedSlot >= 0) ReturnFetch();
         if (type == MobType.SlimeBoss)
         {
             if (closedCaveEntrance != null) closedCaveEntrance.SetActive(false);
-            if (openedCaveEntrance != null) openedCaveEntrance.SetActive(true);
-            onBossDefeated?.Invoke();
+            if (openCaveEntrance != null) openCaveEntrance.SetActive(true);
+            if (onBossDefeated != null) onBossDefeated.Invoke();
         }
-        if (type == MobType.Dog && dogCommand == DogCommand.Fetch) ReturnFetchedItem();
         enabled = false;
     }
+
     public bool FeedRabbit(ForestItems items)
     {
-        if (type != MobType.Rabbit || isDead || items == null || !items.FeedRabbit()) return false;
-        isFed = true; onRabbitFed?.Invoke(); return true;
+        if (type != MobType.Rabbit || isDead || isFed || items == null || !items.FeedRabbit()) return false;
+        isFed = true; if (onRabbitFed != null) onRabbitFed.Invoke(); return true;
     }
-    private bool ConsumeFood(ForestItems.ForestItem food)
+    bool ConsumeFood(ForestItems.ForestItem food)
     {
-        if (inventory == null) return false;
-        for (int i = 0; i < inventory.occupiedSlots.Length; i++)
-            if (inventory.occupiedSlots[i] && inventory.itemsInSlots[i] == food)
-            { inventory.occupiedSlots[i] = false; return true; }
+        if (playerInventory == null) return false;
+        for (int i = 0; i < playerInventory.occupiedSlots.Length; i++)
+            if (playerInventory.occupiedSlots[i] && playerInventory.itemsInSlots[i] == food)
+            { playerInventory.occupiedSlots[i] = false; return true; }
         return false;
     }
     public bool FeedCat()
     {
-        if (type != MobType.Cat || isDead || !catFoodConfigured || !ConsumeFood(catFood)) return false;
+        if (type != MobType.Cat || isDead || isFed || !catFoodSet || !ConsumeFood(catFood)) return false;
         isFed = true;
-        if (redCollar != null) redCollar.SetActive(true);
-        onCatFed?.Invoke(); return true;
+        if (redCatCollar != null) redCatCollar.SetActive(true);
+        if (onCatFed != null) onCatFed.Invoke(); return true;
     }
     public bool FeedDog()
     {
-        if (type != MobType.Dog || isDead || !dogFoodConfigured || !ConsumeFood(dogFood)) return false;
-        isFed = true; dogCommand = DogCommand.Follow; onDogFed?.Invoke(); return true;
+        if (type != MobType.Dog || isDead || isFed || !dogFoodSet || !ConsumeFood(dogFood)) return false;
+        isFed = true; dogMode = DogMode.Follow;
+        if (onDogFed != null) onDogFed.Invoke(); return true;
     }
     public bool GiveNightVision()
     {
         if (type != MobType.Owl || isDead) return false;
-        nightVisionGranted = true; nightVisionEnd = Time.time + Mathf.Max(0f, nightVisionDuration);
-        if (playerNightVisionLight != null) playerNightVisionLight.enabled = true;
-        onNightVisionGranted?.Invoke(); return true;
+        owlVisionOn = true; owlVisionUntil = Time.time + nightVisionDuration;
+        if (nightVisionPlayerLight != null) nightVisionPlayerLight.enabled = true;
+        if (onOwlVision != null) onOwlVision.Invoke(); return true;
     }
-    // Original ForestItems has 9 slots. Zero selects extension slot 10 here.
-    // Upgrading ForestItems to 10 native slots is still recommended.
-    private bool TryGetSelectedFood(out ForestItems.ForestItem item, out int index)
+
+    void DogInput()
+    {
+        if (Input.GetKeyDown(KeyCode.Alpha0)) selectedTenth = true;
+        for (int i = 1; i <= 9; i++)
+            if (Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha0 + i))) selectedTenth = false;
+        if (!Input.GetMouseButtonDown(0) || playerCamera == null || dogPanelOpen) return;
+        RaycastHit hit;
+        if (Physics.Raycast(playerCamera.ScreenPointToRay(Input.mousePosition), out hit, clickDistance)
+            && (hit.transform == transform || hit.transform.IsChildOf(transform))) dogPanelOpen = true;
+    }
+    public void DogSit() { if (type == MobType.Dog && isFed) { dogMode = DogMode.Sit; dogAttackTarget = null; if (onSit != null) onSit.Invoke(); } }
+    public void DogFollow() { if (type == MobType.Dog && isFed) { dogMode = DogMode.Follow; dogAttackTarget = null; } }
+    public bool DogAttack(ForestMobs enemy)
+    {
+        if (type != MobType.Dog || !isFed || enemy == null || enemy.isDead || !Sees(enemy.transform)) return false;
+        dogAttackTarget = enemy; dogMode = DogMode.Attack;
+        if (onAttackCommand != null) onAttackCommand.Invoke(); return true;
+    }
+    ForestMobs VisibleHostile()
+    {
+        ForestMobs closest = null; float distance = float.MaxValue;
+        foreach (ForestMobs other in activeMobs)
+        {
+            if (other == null || other == this || other.isDead || !other.hostile || other.isFed ||
+                other.type == MobType.Mouse || !Sees(other.transform)) continue;
+            float d = (other.transform.position - transform.position).sqrMagnitude;
+            if (d < distance) { distance = d; closest = other; }
+        }
+        return closest;
+    }
+    void DogAction()
+    {
+        if (dogMode == DogMode.Sit) return;
+        if (dogMode == DogMode.Follow) { FollowOwner(); return; }
+        if (dogMode == DogMode.Attack)
+        {
+            if (dogAttackTarget == null || dogAttackTarget.isDead || !Sees(dogAttackTarget.transform))
+            { DogFollow(); return; } // Never chase an unseen enemy.
+            ChaseOrHit(dogAttackTarget.transform, dogAttackTarget);
+            return;
+        }
+        if (dogMode != DogMode.Fetch) return;
+        if (fetchedWorldObject == null) { ReturnFetch(); DogFollow(); return; }
+        if (!fetchReturning)
+        {
+            MoveTo(fetchedWorldObject.transform.position);
+            if (Vector3.Distance(transform.position, fetchedWorldObject.transform.position) < 1.2f)
+            {
+                fetchReturning = true;
+                var body = fetchedWorldObject.GetComponent<Rigidbody>();
+                if (body != null) body.isKinematic = true;
+                fetchedWorldObject.transform.SetParent(dogMouth == null ? transform : dogMouth);
+                fetchedWorldObject.transform.localPosition = Vector3.up * .5f;
+            }
+        }
+        else if (player != null)
+        {
+            MoveTo(player.position);
+            if (Vector3.Distance(transform.position, player.position) < followDistance)
+            { ReturnFetch(); DogFollow(); if (onFetchFinished != null) onFetchFinished.Invoke(); }
+        }
+    }
+    bool Ukrainian() { return PlayerPrefs.GetString("Language", "English") == "Ukrainian"; }
+    bool SelectedItem(out ForestItems.ForestItem item, out int index)
     {
         item = default(ForestItems.ForestItem);
-        index = selectedSlot10 ? 9 : (inventory != null ? inventory.selectedSlot : -1);
-        if (index == 9)
-        {
-            if (!slot10Occupied) return false;
-            item = slot10Item; return true;
-        }
-        if (inventory == null || index < 0 || index >= inventory.occupiedSlots.Length || !inventory.occupiedSlots[index]) return false;
-        item = inventory.itemsInSlots[index]; return true;
+        index = selectedTenth ? 9 : (playerInventory != null ? playerInventory.selectedSlot : -1);
+        if (index == 9) { if (!tenthOccupied) return false; item = tenthItem; return true; }
+        if (playerInventory == null || index < 0 || index >= playerInventory.occupiedSlots.Length ||
+            !playerInventory.occupiedSlots[index]) return false;
+        item = playerInventory.itemsInSlots[index]; return true;
     }
-    private bool selectedSlot10;
-    private bool IsUkrainian()
-    { return PlayerPrefs.GetString("Language", "English") == "Ukrainian"; }
-    private void ReturnFetchedItem()
+    public bool DogFetch()
     {
-        // Recover the selected item even if the dog was interrupted or defeated.
-        if (fetchSlot >= 0)
+        if (type != MobType.Dog || !isFed || dogMode == DogMode.Fetch) return false;
+        ForestItems.ForestItem selected; int slot;
+        if (!SelectedItem(out selected, out slot))
         {
-            if (fetchSlot == 9) { slot10Item = fetchedItem; slot10Occupied = true; }
-            else if (inventory != null && fetchSlot >= 0 && fetchSlot < inventory.occupiedSlots.Length && !inventory.occupiedSlots[fetchSlot])
-            {
-                inventory.itemsInSlots[fetchSlot] = fetchedItem;
-                inventory.occupiedSlots[fetchSlot] = true;
-            }
-            else
-            {
-                // If the original slot was filled during the run, keep item in world.
-                if (spawnedFetchVisual != null)
-                {
-                    spawnedFetchVisual.transform.SetParent(null);
-                    spawnedFetchVisual.transform.position = playerTarget != null ? playerTarget.position + playerTarget.forward : transform.position;
-                    Destroy(spawnedFetchVisual, 30f);
-                    spawnedFetchVisual = null;
-                }
-            }
-        }
-        if (spawnedFetchVisual != null) Destroy(spawnedFetchVisual);
-        spawnedFetchVisual = null;
-        fetchingObject = null;
-        fetchBody = null;
-        fetchSlot = -1;
-    }
-    public bool CommandFetch()
-    {
-        if (type != MobType.Dog || !isFed || !allowDogFetch || dogCommand == DogCommand.Fetch) return false;
-        ForestItems.ForestItem chosen;
-        int chosenSlot;
-        if (!TryGetSelectedFood(out chosen, out chosenSlot))
-        {
-            dogMessage = IsUkrainian() ?
-                "Знову перевірте цей слот інвентаря, бо якщо в ньому нічого нема, команда не спрацює." :
-                "Check this inventory slot again: the command cannot work if it is empty.";
+            panelMessage = Ukrainian() ? "Знову перевірте цей слот інвентаря, бо якщо в ньому нічого нема, команда не спрацює." :
+                "Check this inventory slot again. The command cannot work if it is empty.";
             return false;
         }
-        if (playerTarget == null)
-        {
-            dogMessage = IsUkrainian() ? "Гравця не знайдено." : "Player not found.";
-            return false;
-        }
-        fetchedItem = chosen;
-        fetchSlot = chosenSlot;
-        if (fetchSlot == 9) slot10Occupied = false;
-        else inventory.occupiedSlots[fetchSlot] = false;
-        Vector3 place = playerTarget.position + playerTarget.forward * Mathf.Max(2f, fetchThrowDistance);
-        if (fetchVisualPrefab != null) spawnedFetchVisual = Instantiate(fetchVisualPrefab, place, Quaternion.identity);
-        else
-        {
-            spawnedFetchVisual = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            spawnedFetchVisual.transform.position = place;
-            spawnedFetchVisual.transform.localScale = Vector3.one * 0.4f;
-        }
-        spawnedFetchVisual.name = "Fetch: " + fetchedItem;
-        fetchBody = spawnedFetchVisual.GetComponent<Rigidbody>();
-        fetchingObject = spawnedFetchVisual.transform;
-        fetchingReturn = false;
-        dogCommand = DogCommand.Fetch;
-        dogMessage = "";
+        if (player == null) { panelMessage = Ukrainian() ? "Гравця не знайдено." : "Player not found."; return false; }
+        // Remove selected item to throw. The dog restores the exact item on return.
+        fetchedItem = selected; fetchedSlot = slot;
+        if (slot == 9) tenthOccupied = false;
+        else playerInventory.occupiedSlots[slot] = false;
+        Vector3 position = player.position + player.forward * fetchDropDistance;
+        fetchedWorldObject = fetchVisualPrefab != null ? Instantiate(fetchVisualPrefab, position, Quaternion.identity)
+            : GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        fetchedWorldObject.transform.position = position;
+        fetchedWorldObject.name = "Fetch - " + selected;
+        if (fetchVisualPrefab == null) fetchedWorldObject.transform.localScale = Vector3.one * .4f;
+        fetchReturning = false; dogMode = DogMode.Fetch; panelMessage = "";
         return true;
     }
-    // Compatibility for scripts calling the earlier signature.
-    public bool CommandFetch(Transform ignoredWorldObject) { return CommandFetch(); }
-    public void SelectTenthSlot() { selectedSlot10 = true; }
-    public void SelectRegularSlot() { selectedSlot10 = false; }
-    public void CommandSit()
-    { if (type == MobType.Dog && isFed) { dogCommand = DogCommand.Sit; hasAttackOrder = false; onDogSit?.Invoke(); } }
-    public void CommandFollow()
-    { if (type == MobType.Dog && isFed) { dogCommand = DogCommand.Follow; hasAttackOrder = false; } }
-    public bool CommandAttack(ForestMobs enemy)
+    // If the original slot fills up, find another free slot rather than destroy the fetched item.
+    void ReturnFetch()
     {
-        if (type != MobType.Dog || !isFed || enemy == null || enemy.isDead || !CanSee(enemy.transform)) return false;
-        orderedEnemy = enemy; hasAttackOrder = true; dogCommand = DogCommand.Attack; onDogAttack?.Invoke(); return true;
+        if (fetchedSlot < 0) return;
+        bool restored = false;
+        if (fetchedSlot == 9 && !tenthOccupied)
+        { tenthItem = fetchedItem; tenthOccupied = true; restored = true; }
+        else if (playerInventory != null)
+        {
+            int preferred = fetchedSlot < playerInventory.occupiedSlots.Length ? fetchedSlot : -1;
+            if (preferred >= 0 && !playerInventory.occupiedSlots[preferred])
+            { playerInventory.itemsInSlots[preferred] = fetchedItem; playerInventory.occupiedSlots[preferred] = true; restored = true; }
+            else for (int i = 0; i < playerInventory.occupiedSlots.Length; i++)
+                if (!playerInventory.occupiedSlots[i])
+                { playerInventory.itemsInSlots[i] = fetchedItem; playerInventory.occupiedSlots[i] = true; restored = true; break; }
+        }
+        if (restored && fetchedWorldObject != null)
+        {
+            droppedFetchItems.Remove(fetchedWorldObject);
+            Destroy(fetchedWorldObject);
+        }
+        else if (fetchedWorldObject != null)
+        {
+            // Leave physical item next to the player, don't delete it.
+            fetchedWorldObject.transform.SetParent(null);
+            fetchedWorldObject.transform.position = player != null ? player.position + player.forward : transform.position;
+            var body = fetchedWorldObject.GetComponent<Rigidbody>();
+            if (body != null) body.isKinematic = false;
+            droppedFetchItems[fetchedWorldObject] = fetchedItem;
+            panelMessage = Ukrainian() ? "Інвентар заповнений. Предмет залишився поруч." : "Inventory full. Item left nearby.";
+        }
+        fetchedWorldObject = null; fetchedSlot = -1; fetchReturning = false;
     }
-    // Simple working panel; enemy or thrown pickup must be passed by your interaction system.
+    // Reclaim an item left by an interrupted/finished fetch using E nearby.
+    // This uses exactly the item identity stored during fetch, never a placeholder.
+    public bool TryPickupDroppedItem()
+    {
+        if (player == null || playerInventory == null || droppedFetchItems.Count == 0) return false;
+        GameObject nearest = null;
+        float best = pickupDistance * pickupDistance;
+        foreach (var entry in droppedFetchItems)
+        {
+            if (entry.Key == null) continue;
+            float sqr = (entry.Key.transform.position - player.position).sqrMagnitude;
+            if (sqr < best) { best = sqr; nearest = entry.Key; }
+        }
+        if (nearest == null) return false;
+        int freeSlot = -1;
+        for (int i = 0; i < playerInventory.occupiedSlots.Length; i++)
+            if (!playerInventory.occupiedSlots[i]) { freeSlot = i; break; }
+        if (freeSlot < 0 && !tenthOccupied)
+        {
+            tenthItem = droppedFetchItems[nearest]; tenthOccupied = true;
+        }
+        else if (freeSlot >= 0)
+        {
+            playerInventory.itemsInSlots[freeSlot] = droppedFetchItems[nearest];
+            playerInventory.occupiedSlots[freeSlot] = true;
+        }
+        else return false;
+        droppedFetchItems.Remove(nearest);
+        Destroy(nearest);
+        return true;
+    }
+    // 10th-slot bridge can be filled by your future inventory UI.
+    public void SetTenthSlot(ForestItems.ForestItem item) { tenthItem = item; tenthOccupied = true; }
+    public bool TryTakeTenthSlot(out ForestItems.ForestItem item)
+    {
+        item = tenthItem;
+        if (!tenthOccupied) return false;
+        tenthOccupied = false;
+        return true;
+    }
+    public void SelectTenthSlot() { selectedTenth = true; }
     void OnGUI()
     {
-        if (type != MobType.Dog || !isFed || !showDogMenu) return;
-        Rect area = new Rect(20f, 50f, 340f, 235f);
-        GUILayout.BeginArea(area, GUI.skin.box);
-        GUILayout.Label(IsUkrainian() ? "Команди песика" : "Dog commands");
-        if (GUILayout.Button(IsUkrainian() ? "Сидіти" : "Sit")) CommandSit();
-        if (GUILayout.Button(IsUkrainian() ? "За мною" : "Follow")) CommandFollow();
-        if (GUILayout.Button(IsUkrainian() ? "Фас" : "Attack"))
-        {
-            ForestMobs enemy = selectedMobEnemy;
-            if (!CommandAttack(enemy)) dogMessage = IsUkrainian() ? "Немає ворога в полі зору." : "No enemy in sight.";
-        }
-        if (GUILayout.Button(IsUkrainian() ? "Апорт" : "Fetch")) CommandFetch();
-        if (!string.IsNullOrEmpty(dogMessage)) GUILayout.Label(dogMessage);
-        if (GUILayout.Button(IsUkrainian() ? "Закрити" : "Close")) showDogMenu = false;
+        if (type != MobType.Dog || !isFed || !dogPanelOpen) return;
+        GUILayout.BeginArea(new Rect(15, 35, 360, 250), GUI.skin.box);
+        GUILayout.Label(Ukrainian() ? "Команди песика" : "Dog commands");
+        if (GUILayout.Button(Ukrainian() ? "Сидіти" : "Sit")) DogSit();
+        if (GUILayout.Button(Ukrainian() ? "За мною" : "Follow")) DogFollow();
+        if (GUILayout.Button(Ukrainian() ? "Фас" : "Attack") && !DogAttack(VisibleHostile()))
+            panelMessage = Ukrainian() ? "Немає ворога в полі зору." : "No enemy in sight.";
+        if (GUILayout.Button(Ukrainian() ? "Апорт" : "Fetch")) DogFetch();
+        if (!string.IsNullOrEmpty(panelMessage)) GUILayout.Label(panelMessage);
+        if (GUILayout.Button(Ukrainian() ? "Закрити" : "Close")) dogPanelOpen = false;
         GUILayout.EndArea();
     }
 }
