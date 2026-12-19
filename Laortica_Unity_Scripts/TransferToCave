@@ -1,1 +1,327 @@
+using System;
+using System.Collections;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
+namespace CavePortalSystem
+{
+    [Serializable]
+    public struct CavePortalConfig
+    {
+        public string caveSceneName;
+        public float blockSize;
+        public int blocksToEnter;
+        public float loadDelaySeconds;
+    }
+
+    public class CavePortalController : MonoBehaviour
+    {
+        [Header("Світ Печера та розмір блоків")]
+        [SerializeField] private string caveSceneName = "CaveWorld";
+        [SerializeField] private float blockSize = 1f;
+        [SerializeField] private int blocksToEnter = 5;
+        [SerializeField] private float loadDelaySeconds = 1.2f;
+
+        [Header("Маленька скеля та Boss Slime")]
+        [SerializeField] private Transform rockSpawnPoint;
+        [SerializeField] private GameObject bossSlimePrefab;
+        [SerializeField] private Transform darkHoleTransform;
+        [SerializeField] private SpriteRenderer darkHoleRenderer;
+        [SerializeField] private Collider2D rockCollider;
+        [SerializeField] private float maxHoleScale = 1.5f;
+        [SerializeField] private float holeGrowSpeed = 4f;
+
+        [Header("Гравець та вхід у печеру")]
+        [SerializeField] private Transform playerTransform;
+        [SerializeField] private Transform holeEntrancePoint;
+        [SerializeField] private Behaviour playerMovementScript;
+        [SerializeField] private GameObject loadingUiObject;
+        [SerializeField] private Vector3 enterDirection = Vector3.right;
+
+        private GameObject spawnedBoss;
+        private bool isBossDefeated;
+        private bool isHoleReady;
+        private bool isLoadingCave;
+        private float currentHoleScale;
+        private Coroutine loadCoroutine;
+
+        private void Awake()
+        {
+            SanitizeValues();
+            NormalizeEnterDirection();
+        }
+
+        private void Start()
+        {
+            ResetHoleState();
+            SetLoadingUiActive(false);
+            SpawnBossAtRock();
+        }
+
+        private void Update()
+        {
+            if (isLoadingCave)
+            {
+                return;
+            }
+
+            UpdateBossState();
+            UpdateDarkHoleGrowth();
+            CheckPlayerReachedCaveDepth();
+        }
+
+        private void OnDisable()
+        {
+            if (loadCoroutine != null)
+            {
+                StopCoroutine(loadCoroutine);
+                loadCoroutine = null;
+            }
+        }
+
+        private void SanitizeValues()
+        {
+            if (string.IsNullOrWhiteSpace(caveSceneName))
+            {
+                caveSceneName = "CaveWorld";
+            }
+
+            if (blockSize <= 0.001f)
+            {
+                blockSize = 1f;
+            }
+
+            if (blocksToEnter < 1)
+            {
+                blocksToEnter = 5;
+            }
+
+            if (loadDelaySeconds < 0f)
+            {
+                loadDelaySeconds = 1f;
+            }
+
+            if (maxHoleScale <= 0.01f)
+            {
+                maxHoleScale = 1f;
+            }
+
+            if (holeGrowSpeed <= 0.01f)
+            {
+                holeGrowSpeed = 3f;
+            }
+        }
+
+        private void NormalizeEnterDirection()
+        {
+            Vector3 flatDirection = new Vector3(enterDirection.x, enterDirection.y, 0f);
+            if (flatDirection.sqrMagnitude < 0.0001f)
+            {
+                enterDirection = Vector3.right;
+                return;
+            }
+
+            enterDirection = flatDirection.normalized;
+        }
+
+        private void ResetHoleState()
+        {
+            isBossDefeated = false;
+            isHoleReady = false;
+            currentHoleScale = 0f;
+
+            if (darkHoleTransform != null)
+            {
+                darkHoleTransform.localScale = Vector3.zero;
+            }
+
+            if (darkHoleRenderer != null)
+            {
+                darkHoleRenderer.enabled = false;
+            }
+        }
+
+        private void SpawnBossAtRock()
+        {
+            if (bossSlimePrefab == null || rockSpawnPoint == null)
+            {
+                Debug.LogWarning("CavePortalController: додай Boss Slime Prefab і Rock Spawn Point.");
+                return;
+            }
+
+            spawnedBoss = Instantiate(
+                bossSlimePrefab,
+                rockSpawnPoint.position,
+                rockSpawnPoint.rotation
+            );
+            spawnedBoss.name = "BossSlime_NearRock";
+        }
+
+        private void UpdateBossState()
+        {
+            if (isBossDefeated)
+            {
+                return;
+            }
+
+            if (spawnedBoss == null)
+            {
+                isBossDefeated = true;
+                OpenDarkHoleInRock();
+            }
+        }
+
+        private void OpenDarkHoleInRock()
+        {
+            Debug.Log("Boss Slime знищено! У скелі відкривається темна діра.");
+
+            if (rockCollider != null)
+            {
+                rockCollider.enabled = false;
+            }
+
+            if (darkHoleRenderer != null)
+            {
+                darkHoleRenderer.enabled = true;
+            }
+        }
+
+        private void UpdateDarkHoleGrowth()
+        {
+            if (!isBossDefeated || isHoleReady)
+            {
+                return;
+            }
+
+            if (darkHoleTransform == null)
+            {
+                isHoleReady = true;
+                return;
+            }
+
+            currentHoleScale = Mathf.MoveTowards(
+                currentHoleScale,
+                maxHoleScale,
+                holeGrowSpeed * Time.deltaTime
+            );
+
+            darkHoleTransform.localScale = new Vector3(
+                currentHoleScale,
+                currentHoleScale,
+                1f
+            );
+
+            if (Mathf.Approximately(currentHoleScale, maxHoleScale))
+            {
+                isHoleReady = true;
+            }
+        }
+
+        private void CheckPlayerReachedCaveDepth()
+        {
+            if (!isBossDefeated || !isHoleReady || isLoadingCave)
+            {
+                return;
+            }
+
+            if (playerTransform == null || holeEntrancePoint == null)
+            {
+                return;
+            }
+
+            float depthInside = CalculateDepthInDirection();
+            float requiredDepth = blockSize * blocksToEnter;
+
+            if (depthInside >= requiredDepth)
+            {
+                loadCoroutine = StartCoroutine(LoadCaveWorldRoutine());
+            }
+        }
+
+        private float CalculateDepthInDirection()
+        {
+            Vector3 offsetFromEntrance = playerTransform.position - holeEntrancePoint.position;
+            offsetFromEntrance.z = 0f;
+            return Vector3.Dot(offsetFromEntrance, enterDirection);
+        }
+
+        private IEnumerator LoadCaveWorldRoutine()
+        {
+            isLoadingCave = true;
+            SetPlayerMovementEnabled(false);
+            SetLoadingUiActive(true);
+
+            Debug.Log("Завантаження світу: " + caveSceneName);
+
+            if (loadDelaySeconds > 0f)
+            {
+                yield return new WaitForSeconds(loadDelaySeconds);
+            }
+
+            if (Application.CanStreamedLevelBeLoaded(caveSceneName))
+            {
+                SceneManager.LoadScene(caveSceneName);
+            }
+            else
+            {
+                Debug.LogError("Сцену '" + caveSceneName + "' не знайдено або не додано у Build Profiles.");
+                isLoadingCave = false;
+                SetPlayerMovementEnabled(true);
+                SetLoadingUiActive(false);
+            }
+        }
+
+        private void SetPlayerMovementEnabled(bool isEnabled)
+        {
+            if (playerMovementScript != null)
+            {
+                playerMovementScript.enabled = isEnabled;
+            }
+        }
+
+        private void SetLoadingUiActive(bool isActive)
+        {
+            if (loadingUiObject != null)
+            {
+                loadingUiObject.SetActive(isActive);
+            }
+        }
+
+        public CavePortalConfig GetCurrentConfig()
+        {
+            return new CavePortalConfig
+            {
+                caveSceneName = caveSceneName,
+                blockSize = blockSize,
+                blocksToEnter = blocksToEnter,
+                loadDelaySeconds = loadDelaySeconds
+            };
+        }
+
+        private void OnDrawGizmosSelected()
+        {
+            if (holeEntrancePoint == null)
+            {
+                return;
+            }
+
+            Vector3 dir = new Vector3(enterDirection.x, enterDirection.y, 0f);
+            if (dir.sqrMagnitude < 0.0001f)
+            {
+                dir = Vector3.right;
+            }
+            else
+            {
+                dir.Normalize();
+            }
+
+            float targetDistance = Mathf.Max(1, blocksToEnter) * Mathf.Max(0.001f, blockSize);
+            Vector3 start = holeEntrancePoint.position;
+            Vector3 end = start + dir * targetDistance;
+
+            Gizmos.color = Color.yellow;
+            Gizmos.DrawLine(start, end);
+            Gizmos.DrawWireSphere(end, 0.25f);
+        }
+    }
+}
