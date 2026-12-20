@@ -244,6 +244,7 @@ public class CaveMobs : MonoBehaviour
     public MobType mobType;
     public Transform player;
     public PlayerDatabase playerDb;   // assign the player's PlayerDatabase in the Inspector
+    public CaveItems caveItems;       // optional: armour reduces damage taken from mobs
     public LayerMask waterMask;       // water volumes
     public LayerMask obstacleMask;    // walls that block sight. Mobs must NOT be on this layer
     public LayerMask groundMask;      // floor, used to keep mobs on the ground
@@ -293,9 +294,10 @@ public class CaveMobs : MonoBehaviour
         CaveTickResult r = Brain.Tick(Time.deltaTime, info, others, TileAt, rng);
         transform.position = ToVector(Brain.Pos);
 
-        if (r.playerDamage > 0 && playerDb != null) playerDb.TakeDamage(r.playerDamage);
+        if (r.playerDamage > 0 && playerDb != null)
+            playerDb.TakeDamage(caveItems != null ? caveItems.ReceiveDamage(r.playerDamage) : r.playerDamage);
         if (r.shotFired && rng.NextDouble() < r.shotChance && playerDb != null)
-            playerDb.TakeDamage(r.shotDamage);
+            playerDb.TakeDamage(caveItems != null ? caveItems.ReceiveDamage(r.shotDamage) : r.shotDamage);
 
         if (Brain.Dead && !deathReported)
         {

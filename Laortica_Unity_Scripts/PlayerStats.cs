@@ -1,92 +1,30 @@
-using System.Collections.Generic;
 using UnityEngine;
 
-public class PlayerDatabase : MonoBehaviour
+// Forest scripts (ForestItems, ForestMobs, MainMenuManager) use the name PlayerStats.
+// It is the same player data as PlayerDatabase, so both worlds share one HP.
+// Attach PlayerStats (not PlayerDatabase) to the player object. It is a PlayerDatabase too,
+// so cave scripts that ask for a PlayerDatabase work with it.
+public class PlayerStats : PlayerDatabase
 {
-    public const int BottomSlotsCount = 10;
-    public const int DefaultMaxHp = 1000;
-    public const int DefaultBareHandsDamage = 10;
-    public const int DefaultStar = 1;
-
-    [System.Serializable]
-    public class CharacterData
+    // Forest name for the current HP.
+    public int currentHP
     {
-        public string heroName;
-        public Sprite visual;
-        public int star = DefaultStar;
-        public int maxHp = DefaultMaxHp;
-        public int bareHandsDamage = DefaultBareHandsDamage;
-        public string[] bottomInventory = new string[BottomSlotsCount];
+        get { return currentHp; }
+        set { currentHp = value; }
     }
 
-    public List<CharacterData> characters = new List<CharacterData>();
-    public int selectedIndex = 0;
-    public int currentHp = DefaultMaxHp;
-    public int equippedWeaponDamage = 0;
-
-    public int GetTotalDamage()
+    // Forest name for the max HP of the active hero.
+    public int maxHP
     {
-        CharacterData hero = GetActiveCharacter();
-        if (hero == null) return 0;
-        return hero.bareHandsDamage + equippedWeaponDamage;
-    }
-
-    public CharacterData GetActiveCharacter()
-    {
-        if (characters == null || characters.Count == 0) return null;
-        selectedIndex = Mathf.Clamp(selectedIndex, 0, characters.Count - 1);
-        return characters[selectedIndex];
-    }
-
-    public void BuildDefaultCharacters()
-    {
-        string[] names = { "Арден", "Кайрен", "Нео", "Зет", "Астра", "Поньо" };
-        characters = new List<CharacterData>();
-
-        foreach (string name in names)
+        get
         {
-            CharacterData item = new CharacterData
-            {
-                heroName = name,
-                star = DefaultStar,
-                maxHp = DefaultMaxHp,
-                bareHandsDamage = DefaultBareHandsDamage,
-                bottomInventory = new string[BottomSlotsCount]
-            };
-
-            for (int i = 0; i < BottomSlotsCount; i++)
-            {
-                item.bottomInventory[i] = "";
-            }
-
-            characters.Add(item);
+            CharacterData hero = GetActiveCharacter();
+            return hero != null ? hero.maxHp : DefaultMaxHp;
         }
-    }
-
-    void Reset()
-    {
-        BuildDefaultCharacters();
-    }
-
-    void Awake()
-    {
-        if (characters == null || characters.Count == 0)
+        set
         {
-            BuildDefaultCharacters();
-        }
-
-        foreach (CharacterData item in characters)
-        {
-            if (item.bottomInventory == null || item.bottomInventory.Length != BottomSlotsCount)
-            {
-                item.bottomInventory = new string[BottomSlotsCount];
-            }
-        }
-
-        CharacterData active = GetActiveCharacter();
-        if (active != null)
-        {
-            currentHp = active.maxHp;
+            CharacterData hero = GetActiveCharacter();
+            if (hero != null) hero.maxHp = value;
         }
     }
 }
