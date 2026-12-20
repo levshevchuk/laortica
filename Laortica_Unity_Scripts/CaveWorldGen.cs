@@ -44,10 +44,20 @@ public struct CaveMobSpawn
     public CaveVec Position;
 }
 
+// Where the exit leads. The notes: climb the rock after the exit, then the screen covers and World 3 starts.
+public class CaveExit
+{
+    public CaveVec Position;             // blue sign, top of the last room
+    public string TargetWorld = "Volcano";   // World 3
+    public bool NeedsClimb = true;       // player climbs the rock after the sign
+    public bool FullScreenTransition = true;
+}
+
 public class CaveWorldLayout
 {
+    public int UsedSeed;                 // the seed that produced this layout (see Generate)
     public CaveVec Entrance;
-    public CaveVec Exit;                 // blue sign, top of the last room
+    public CaveExit Exit = new CaveExit();
     public List<CaveSegment> Segments = new List<CaveSegment>();
     public List<CaveVec> SpikeSpots = new List<CaveVec>();
     public List<CaveItemSpawn> Items = new List<CaveItemSpawn>();
@@ -82,6 +92,21 @@ public static class CaveWorldGen
     public const float LakeMinRadius = 4f;         // ASSUME: underground lake
     public const float LakeMaxRadius = 7f;         // ASSUME
 
+    // Fauna in narrow tunnels. ASSUME: which fauna lives where (the notes do not say).
+    public const float FaunaChancePerNarrowTunnel = 0.6f;
+    static readonly CaveMobs.MobType[] DryNarrowFauna =
+    {
+        CaveMobs.MobType.CaveCricket, CaveMobs.MobType.Staphylinid, CaveMobs.MobType.Woodlouse,
+        CaveMobs.MobType.Centipede, CaveMobs.MobType.Kosarik, CaveMobs.MobType.Turun,
+        CaveMobs.MobType.Lizard, CaveMobs.MobType.Salamander, CaveMobs.MobType.BlindSalamander
+    };
+    static readonly CaveMobs.MobType[] WaterNarrowFauna =
+    {
+        CaveMobs.MobType.Shrimp, CaveMobs.MobType.Amphipod, CaveMobs.MobType.BlindTetra,
+        CaveMobs.MobType.NorthernBlindFish, CaveMobs.MobType.SouthernCaveFish,
+        CaveMobs.MobType.Newt, CaveMobs.MobType.Olm
+    };
+
     // Items and mobs
     public const float PotionChancePerNarrowTunnel = 0.5f; // ASSUME
     public const int StalactitesPerRoom = 3;               // ASSUME
@@ -94,11 +119,26 @@ public static class CaveWorldGen
         CaveMobs.MobType.Skeleton, CaveMobs.MobType.Zombie
     };
 
+    public const int MaxSeedTries = 1000;          // ASSUME: safety limit, never reached in practice
+
+    // Builds a layout that fits every rule. If a seed cannot place all rooms, the next seed is tried
+    // (seed, seed+1, ...), so there is never a room that overlaps another one. UsedSeed says which one worked.
     public static CaveWorldLayout Generate(int seed, int mainRooms = DefaultMainRooms)
     {
         if (mainRooms < 1) mainRooms = 1;
+        for (int k = 0; k < MaxSeedTries; k++)
+        {
+            CaveWorldLayout layout = TryBuild(seed + k, mainRooms);
+            if (layout != null) return layout;
+        }
+        throw new InvalidOperationException("Cave layout failed for " + MaxSeedTries + " seeds starting at " + seed);
+    }
+
+    // Returns null when some room cannot be placed clear of the others.
+    static CaveWorldLayout TryBuild(int seed, int mainRooms)
+    {
         System.Random rng = new System.Random(seed);
-        CaveWorldLayout layout = new CaveWorldLayout();
+        CaveWorldLayout layout = new CaveWorldLayout { UsedSeed = seed };
 
         // ASSUME: the entrance from World 1 is at the western edge, mid-height of the map.
         layout.Entrance = new CaveVec(EdgeMargin, 0f, WorldSize / 2f);
@@ -109,8 +149,8 @@ public static class CaveWorldGen
 
         for (int i = 0; i < mainRooms; i++)
         {
-            CaveVec next = PickNext(rng, current, roomCenters, tunnels);
-            // roomCenters[0..i] are rooms before this one; the tunnel leaves 'current' (its own room or entrance).
+            CaveVec next;
+            if (!PickNext(rng, current, roomCenters, tunnels, out next)) return null;
             roomCenters.Add(next);
             CaveSegment tunnel = MakeTunnel(rng, current, next);
             layout.Segments.Add(tunnel);
@@ -125,26 +165,30 @@ public static class CaveWorldGen
         }
 
         CaveSegment last = layout.Segments[layout.Segments.Count - 1];
-        layout.Exit = new CaveVec(last.Start.X, RoomHeight, last.Start.Z);
+        layout.Exit.Position = new CaveVec(last.Start.X, RoomHeight, last.Start.Z);
         return layout;
     }
 
     // Next room position: random direction, distance in [TunnelMinStep, TunnelMaxStep], kept inside the world.
     // Retries until the spot is clear of every earlier room, so rooms do not overlap.
-    static CaveVec PickNext(System.Random rng, CaveVec from, List<CaveVec> existing, List<CaveSegment> tunnels)
+    static bool PickNext(System.Random rng, CaveVec from, List<CaveVec> existing, List<CaveSegment> tunnels, out CaveVec next)
     {
-        CaveVec candidate = from;
         for (int attempt = 0; attempt < MaxPlacementAttempts; attempt++)
         {
             double angle = rng.NextDouble() * Math.PI * 2.0;
             double dist = TunnelMinStep + rng.NextDouble() * (TunnelMaxStep - TunnelMinStep);
             float x = from.X + (float)(Math.Cos(angle) * dist);
             float z = from.Z + (float)(Math.Sin(angle) * dist);
-            candidate = new CaveVec(Clamp(x), 0f, Clamp(z));
+            CaveVec candidate = new CaveVec(Clamp(x), 0f, Clamp(z));
             if (IsClear(candidate, existing) && TunnelIsClear(from, candidate, existing)
-                && RoomClearOfTunnels(candidate, tunnels)) return candidate;
+                && RoomClearOfTunnels(candidate, tunnels))
+            {
+                next = candidate;
+                return true;
+            }
         }
-        return candidate; // rare: the map is too crowded; accept the last try
+        next = from;
+        return false;   // no clear spot for this seed; the caller tries the next seed
     }
 
     // The new room must not sit on top of an earlier room.
@@ -270,6 +314,17 @@ public static class CaveWorldGen
             {
                 Mob = RoomMobs[rng.Next(RoomMobs.Length)],
                 Position = Along(t, t.Length / 2f)
+            });
+        }
+
+        // Fauna lives in narrow tunnels: water fauna in water tunnels, land fauna in dry ones.
+        if (narrow && rng.NextDouble() < FaunaChancePerNarrowTunnel)
+        {
+            CaveMobs.MobType[] pool = t.Kind == CaveSegmentKind.NarrowWaterTunnel ? WaterNarrowFauna : DryNarrowFauna;
+            layout.Mobs.Add(new CaveMobSpawn
+            {
+                Mob = pool[rng.Next(pool.Length)],
+                Position = Along(t, (float)(rng.NextDouble() * t.Length))
             });
         }
     }
